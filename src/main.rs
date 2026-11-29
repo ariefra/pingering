@@ -216,6 +216,7 @@ fn run() -> i32 {
         None => App::new_ping(ping_hosts.iter().map(|(l, _)| l.clone()).collect(), view),
     };
     app.set_family(cli.family);
+    app.interface_name = cli.interface.clone();
 
     // Panic hook BEFORE terminal init: restore raw mode / alternate screen,
     // then chain the default hook.

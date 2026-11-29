@@ -290,6 +290,9 @@ pub struct App {
     pub family_v4: bool,
     /// IPv6 family enabled.
     pub family_v6: bool,
+    /// The interface sockets and traceroute bind to (`--interface`), shown
+    /// in the legend.
+    pub interface_name: Option<String>,
     pub view: ViewStyle,
     pub quit: bool,
     next_ping_id: usize,
@@ -316,6 +319,7 @@ impl App {
             single: false,
             family_v4: true,
             family_v6: true,
+            interface_name: None,
             view,
             quit: false,
             next_ping_id: 0,
@@ -348,6 +352,7 @@ impl App {
             single: false,
             family_v4: true,
             family_v6: true,
+            interface_name: None,
             view,
             quit: false,
             next_ping_id: 0,

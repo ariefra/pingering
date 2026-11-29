@@ -18,7 +18,6 @@ const DIM: Color = Color::DarkGray;
 /// The orange used for pause/failure reasons.
 const ORANGE: Color = Color::Rgb(255, 136, 0);
 const DASH: &str = "—";
-const HINT: &str = "4:ipv4 6:ipv6 t:trace 1:single h:legend s:scale c:compact d:details q:quit";
 /// Graph window: the graph never exceeds this width, anchored left.
 const GRAPH_MAX_WIDTH: u16 = 40;
 /// Compact mode reserves this much for the one-line detail block.
@@ -90,7 +89,7 @@ pub fn render(f: &mut Frame, app: &App) {
         Some(state) => format!("pingering v{VERSION} — traceroute {}", state.target),
         None => format!("pingering v{VERSION}"),
     };
-    render_header(f, &title, &app.view);
+    render_header(f, &title, app);
     match app.trace() {
         Some(state) => render_trace(f, state, &app.view),
         None => render_ping(f, app.ping(), &app.view),
@@ -105,7 +104,8 @@ fn header_rows(view: &ViewStyle) -> u16 {
     if view.legend { 2 } else { 1 }
 }
 
-fn render_header(f: &mut Frame, title: &str, view: &ViewStyle) {
+fn render_header(f: &mut Frame, title: &str, app: &App) {
+    let view = &app.view;
     let area = f.area();
     let title_style = view
         .colors
@@ -118,10 +118,39 @@ fn render_header(f: &mut Frame, title: &str, view: &ViewStyle) {
     );
     if view.legend {
         f.render_widget(
-            Paragraph::new(Line::styled(HINT, legend_style(view))),
+            Paragraph::new(legend_line(app)),
             Rect::new(0, 1, area.width, 1),
         );
     }
+}
+
+/// The legend line: every toggle key with a check mark when active, plus the
+/// bound interface when one is set.
+fn legend_line(app: &App) -> Line<'static> {
+    let items: [(&str, bool); 8] = [
+        ("4:ipv4", app.family_v4),
+        ("6:ipv6", app.family_v6),
+        ("t:trace", app.tracing()),
+        ("1:single", app.single),
+        ("h:legend", true), // the legend row is shown, so it is active
+        ("s:scale", app.view.scale),
+        ("c:compact", app.view.compact),
+        ("d:details", app.view.details),
+    ];
+    let mut spans: Vec<Span> = items
+        .iter()
+        .map(|(text, on)| {
+            Span::styled(
+                format!("{}{text}", if *on { "✓" } else { "·" }),
+                legend_style(&app.view),
+            )
+        })
+        .collect();
+    if let Some(iface) = &app.interface_name {
+        spans.push(Span::styled(format!("if:{iface}"), legend_style(&app.view)));
+    }
+    spans.push(Span::raw(" q:quit"));
+    Line::from(spans)
 }
 
 /// The legend color for dim informational text (hints, headers, overflow).
