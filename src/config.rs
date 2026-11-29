@@ -120,6 +120,15 @@ pub fn load(path: &std::path::Path) -> Result<Config, String> {
                 cfg.interval_mode = parse_interval_mode(value)
                     .ok_or_else(|| err("expected burst, sequence or random".into()))?;
             }
+            "probe" => {
+                cfg.probe = match value.to_ascii_lowercase().as_str() {
+                    "icmp" => Some(crate::probe::ProbeKind::Icmp),
+                    "udp" => Some(crate::probe::ProbeKind::Udp),
+                    "tcp" | "syn" => Some(crate::probe::ProbeKind::TcpSyn),
+                    _ => return Err(err("expected icmp, udp or tcp".into())),
+                }
+                .unwrap_or(crate::probe::ProbeKind::Udp);
+            }
             "interface" => {
                 cfg.interface = (!value.is_empty()).then(|| value.to_string());
             }

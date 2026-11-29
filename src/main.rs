@@ -10,6 +10,7 @@ mod app;
 mod cli;
 mod config;
 mod ping;
+mod probe;
 mod stats;
 mod trace;
 mod ui;
@@ -50,6 +51,7 @@ struct PingCtx {
     interval_ms: u64,
     ifbind: Option<ping::IfBind>,
     mode: IntervalMode,
+    probe: crate::probe::ProbeKind,
     interface: Option<String>,
     no_resolve: bool,
     hosts: Vec<String>,
@@ -146,6 +148,7 @@ fn run() -> i32 {
         ifbind,
         resolved: Vec::new(),
         mode: cli.interval_mode,
+        probe: cli.probe,
         interface: cli.interface.clone(),
         no_resolve: cli.no_resolve,
         hosts: Vec::new(),
@@ -289,9 +292,9 @@ fn run() -> i32 {
     // socket creation fails e.g. when ping_group_range is restricted: clean
     // exit 1.
     let (tx, rx) = mpsc::channel();
-    let mut runners: Vec<(TraceRunner, bool)> = Vec::new();
+    let mut runners: Vec<(trace::TraceSource, bool)> = Vec::new();
     if let Some(target) = &trace_target {
-        runners = match spawn_runners(target, &trace_groups, &ctx, &tx) {
+        runners = match spawn_runners(target, &trace_groups, &ctx) {
             Ok(runners) => runners,
             Err(e) => {
                 restore_terminal();
@@ -407,7 +410,7 @@ fn build_view(cli: &cli::Cli) -> Result<ViewStyle, String> {
 #[allow(clippy::too_many_arguments)] // distinct event-loop concerns
 fn pump_once(
     app: &mut App,
-    runners: &mut Vec<(TraceRunner, bool)>,
+    runners: &mut Vec<(trace::TraceSource, bool)>,
     rx: &mpsc::Receiver<WorkerEvent>,
     tx: &mpsc::Sender<WorkerEvent>,
     ctx: &mut PingCtx,
@@ -469,7 +472,7 @@ fn pump_once(
                     app.set_fatal(id, format!("cannot resolve '{dest}'"));
                 }
             } else {
-                match spawn_runners(&dest, &groups, ctx, tx) {
+                match spawn_runners(&dest, &groups, ctx) {
                     Ok(started) => {
                         app.start_trace(dest, labels, 0);
                         *runners = started;
@@ -525,7 +528,7 @@ fn pump_once(
                     // the retry cycle) reports it.
                     groups.push((dest.clone(), false));
                 }
-                match spawn_runners(&dest, &groups, ctx, tx) {
+                match spawn_runners(&dest, &groups, ctx) {
                     Ok(started) => {
                         app.start_trace(dest, labels, new_idx);
                         *runners = started;
@@ -635,20 +638,48 @@ fn pump_once(
     Ok(app.quit)
 }
 
-/// Spawn the traceroute runners for one target's family groups.
+/// Spawn the traceroute runners for one target's family groups: a native
+/// custom-packet engine for IPv4 groups when raw sockets are available (root
+/// / cap_net_raw), the system `traceroute` subprocess otherwise (always for
+/// IPv6 groups).
 fn spawn_runners(
     target: &str,
     groups: &[(String, bool)],
     ctx: &PingCtx,
-    tx: &mpsc::Sender<WorkerEvent>,
-) -> io::Result<Vec<(TraceRunner, bool)>> {
-    let _ = tx;
+) -> io::Result<Vec<(trace::TraceSource, bool)>> {
     let mut runners = Vec::with_capacity(groups.len());
     for (_, is_v6) in groups {
-        runners.push((
-            TraceRunner::spawn(target, *is_v6, ctx.no_resolve, ctx.interface.as_deref())?,
-            *is_v6,
-        ));
+        let source = if *is_v6 {
+            trace::TraceSource::Subprocess(TraceRunner::spawn(
+                target,
+                true,
+                ctx.no_resolve,
+                ctx.interface.as_deref(),
+            )?)
+        } else {
+            // The native engine needs the target's resolved IPv4 address.
+            let v4 = resolve_all(target, Family::V4, false)
+                .into_iter()
+                .find_map(|ip| match ip {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                });
+            match v4 {
+                Some(v4) => trace::TraceSource::Native(trace::NativeTrace::spawn(
+                    v4,
+                    ctx.probe,
+                    ctx.ifbind,
+                    Duration::from_secs(2),
+                )?),
+                None => trace::TraceSource::Subprocess(TraceRunner::spawn(
+                    target,
+                    false,
+                    ctx.no_resolve,
+                    ctx.interface.as_deref(),
+                )?),
+            }
+        };
+        runners.push((source, *is_v6));
     }
     Ok(runners)
 }
@@ -1104,6 +1135,7 @@ mod tests {
             no_resolve: false,
             hosts: Vec::new(),
             resolved: Vec::new(),
+            probe: crate::probe::ProbeKind::Udp,
             rng: AtomicU64::new(seed()),
         };
         let slots = shuffled_slots(5, &ctx, IntervalMode::Random);

@@ -76,6 +76,7 @@ pub struct Config {
     pub single: bool,
     pub interval_ms: u64,
     pub interval_mode: IntervalMode,
+    pub probe: crate::probe::ProbeKind,
     pub interface: Option<String>,
     pub bar_style: Option<String>,
     pub bar_colors: Option<String>,
@@ -93,6 +94,7 @@ impl Default for Config {
             single: DEFAULT_SINGLE,
             interval_ms: DEFAULT_INTERVAL_MS,
             interval_mode: DEFAULT_INTERVAL_MODE,
+            probe: crate::probe::ProbeKind::Udp,
             interface: None,
             bar_style: Some(DEFAULT_BAR_STYLE.to_string()),
             bar_colors: None,
@@ -143,6 +145,8 @@ pub struct Cli {
     pub bar_colors: Option<String>,
     /// `--color-style`: raw per-element color spec, parsed by the app.
     pub color_style: Option<String>,
+    /// `--probe`: the native traceroute's probe packet kind.
+    pub probe: crate::probe::ProbeKind,
     pub family: Family,
     pub mode: CliMode,
 }
@@ -188,6 +192,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
     let mut bar_style: Option<String> = None;
     let mut bar_colors: Option<String> = None;
     let mut color_style: Option<String> = None;
+    let mut probe: Option<crate::probe::ProbeKind> = None;
     let mut trace: Option<String> = None;
     let mut hosts: Vec<String> = Vec::new();
     let mut flags_done = false;
@@ -296,6 +301,25 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
                 }
                 no_config = true;
             }
+            "--probe" => {
+                if probe.is_some() {
+                    return Parsed::Error("duplicate --probe".into());
+                }
+                let Some(value) = args.get(i) else {
+                    return Parsed::Error("--probe requires a value".into());
+                };
+                i += 1;
+                match value.as_str() {
+                    "icmp" => probe = Some(crate::probe::ProbeKind::Icmp),
+                    "udp" => probe = Some(crate::probe::ProbeKind::Udp),
+                    "tcp" | "syn" => probe = Some(crate::probe::ProbeKind::TcpSyn),
+                    _ => {
+                        return Parsed::Error(format!(
+                            "invalid --probe kind '{value}' (icmp, udp or tcp)"
+                        ));
+                    }
+                }
+            }
             "-n" => {
                 if no_resolve {
                     return Parsed::Error("duplicate -n".into());
@@ -396,6 +420,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
     };
     let interval_ms = interval_ms.unwrap_or(cfg.interval_ms);
     let interval_mode = interval_mode.unwrap_or(cfg.interval_mode);
+    let probe = probe.unwrap_or(cfg.probe);
     let interface = interface.or_else(|| cfg.interface.clone());
     let bar_style = bar_style.or_else(|| cfg.bar_style.clone());
     let bar_colors = bar_colors.or_else(|| cfg.bar_colors.clone());
@@ -414,6 +439,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
             single,
             interval_ms,
             interval_mode,
+            probe,
             interface,
             bar_style,
             bar_colors,
@@ -432,6 +458,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
             single,
             interval_ms,
             interval_mode,
+            probe,
             interface,
             bar_style,
             bar_colors,

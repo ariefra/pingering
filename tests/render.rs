@@ -11,6 +11,12 @@
 #[path = "../src/app.rs"]
 mod app;
 #[allow(dead_code)]
+#[path = "../src/ping.rs"]
+mod ping;
+#[allow(dead_code)]
+#[path = "../src/probe.rs"]
+mod probe;
+#[allow(dead_code)]
 #[path = "../src/stats.rs"]
 mod stats;
 #[allow(dead_code)]

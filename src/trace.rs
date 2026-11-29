@@ -7,13 +7,18 @@
 //! Failed, and the trace is repeated after [`RETRY_DELAY`]. The child is
 //! killed on drop (quit/panic).
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+
+use crate::probe::{ProbeKind, TRACE_PORT_BASE};
 
 /// Wait before a failed trace is repeated.
 const RETRY_DELAY: Duration = Duration::from_secs(60);
@@ -326,6 +331,199 @@ pub fn parse_target_line(line: &str) -> Option<TargetInfo> {
         addr: ip.clone().unwrap_or_else(|| host.to_string()),
         name: ip.map(|_| host.to_string()),
     })
+}
+
+pub struct NativeTrace {
+    events: Receiver<TraceEvent>,
+}
+
+impl NativeTrace {
+    /// Spawn the traceroute thread for `dst` (IPv4). The thread walks ttl
+    /// 1..=30, sending one probe per ttl and matching ICMP replies; emits the
+    /// same event stream as the subprocess runner and `Done` at the end.
+    pub fn spawn(
+        dst: Ipv4Addr,
+        kind: ProbeKind,
+        ifbind: Option<crate::ping::IfBind>,
+        timeout: Duration,
+    ) -> std::io::Result<NativeTrace> {
+        let (send_sock, src) = raw_send_socket(dst, ifbind)?;
+        let recv_sock = raw_icmp_socket(ifbind)?;
+        let (tx, rx) = channel();
+        thread::Builder::new()
+            .name("trace-native".into())
+            .spawn(move || run_native(dst, kind, send_sock, recv_sock, src, timeout, tx))?;
+        Ok(NativeTrace { events: rx })
+    }
+}
+
+impl std::ops::Drop for NativeTrace {
+    fn drop(&mut self) {
+        // Dropping the receiver ends the worker at its next event send.
+    }
+}
+
+impl NativeTrace {
+    /// Drain one event; non-blocking.
+    pub fn next_event(&mut self) -> Option<TraceEvent> {
+        self.events.try_recv().ok()
+    }
+}
+
+/// Raw IPv4 socket for sending our custom probes (IP_HDRINCL: the packet
+/// carries the full IP header built by etherparse). Returns the socket and
+/// the source address the probes carry (the interface address when bound,
+/// else the route's source learned via a UDP connect probe).
+fn raw_send_socket(
+    dst: Ipv4Addr,
+    ifbind: Option<crate::ping::IfBind>,
+) -> std::io::Result<(Socket, Ipv4Addr)> {
+    let sock = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(255)))?; // IPPROTO_RAW
+    sock.set_header_included_v4(true)?;
+    let src = match ifbind.and_then(|b| b.v4) {
+        Some(v4) => v4,
+        None => {
+            let probe = std::net::UdpSocket::bind("0.0.0.0:0")?;
+            probe.connect(SocketAddr::from((dst, 9)))?;
+            match probe.local_addr()?.ip() {
+                IpAddr::V4(v4) => v4,
+                IpAddr::V6(_) => {
+                    return Err(ErrorKind::AddrNotAvailable.into());
+                }
+            }
+        }
+    };
+    if let Some(b) = ifbind
+        && let Some(v4) = b.v4
+    {
+        sock.bind(&SockAddr::from(SocketAddr::from((v4, 0))))?;
+    }
+    Ok((sock, src))
+}
+
+/// Raw ICMP socket for reading the time-exceeded / unreachable / echo-reply
+/// responses, bound to the interface address when one is set.
+fn raw_icmp_socket(ifbind: Option<crate::ping::IfBind>) -> std::io::Result<Socket> {
+    let sock = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?;
+    if let Some(b) = ifbind
+        && let Some(v4) = b.v4
+    {
+        sock.bind(&SockAddr::from(SocketAddr::from((v4, 0))))?;
+    }
+    Ok(sock)
+}
+
+/// A traceroute source: the native custom-packet engine or the system
+/// `traceroute` subprocess. Both stream the same events.
+pub enum TraceSource {
+    Subprocess(TraceRunner),
+    Native(NativeTrace),
+}
+
+impl TraceSource {
+    /// Drain one event; non-blocking.
+    pub fn next_event(&mut self) -> Option<TraceEvent> {
+        match self {
+            TraceSource::Subprocess(r) => r.next_event(),
+            TraceSource::Native(n) => n.next_event(),
+        }
+    }
+
+    /// Seconds until the scheduled re-trace, when the runner retries.
+    pub fn retry_in_secs(&self) -> Option<u64> {
+        match self {
+            TraceSource::Subprocess(r) => r.retry_in_secs(),
+            TraceSource::Native(_) => None, // the native engine runs to completion
+        }
+    }
+}
+
+fn run_native(
+    dst: Ipv4Addr,
+    kind: ProbeKind,
+    send_sock: Socket,
+    recv_sock: Socket,
+    src: Ipv4Addr,
+    timeout: Duration,
+    tx: Sender<TraceEvent>,
+) {
+    let _ = send_sock.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = recv_sock.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 512];
+    'ttls: for ttl in 1u8..=30 {
+        let dst_port = TRACE_PORT_BASE + ttl as u16;
+        let pkt = crate::probe::build_probe(kind, src, dst, ttl, dst_port);
+        let t0 = Instant::now();
+        if send_sock.send(&pkt).is_err() {
+            let _ = tx.send(TraceEvent::Hop(Hop {
+                idx: ttl as usize,
+                addr: String::new(),
+                name: None,
+                latency_ms: None,
+                lost: true,
+            }));
+            continue 'ttls;
+        }
+        // Wait for the matching ICMP reply (bounded by the reply window).
+        let mut hop: Option<(Ipv4Addr, f64, bool)> = None;
+        let deadline = t0 + timeout;
+        while Instant::now() < deadline {
+            match recv_sock.recv(&mut buf) {
+                Ok(n) => {
+                    // SAFETY: recv initialized the first n bytes of `buf`.
+                    let got: &[u8] =
+                        unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, n) };
+                    if let Some(m) = crate::probe::match_icmp_response(got, kind, src, dst)
+                        && m.ttl == ttl
+                    {
+                        hop = Some((m.hop, t0.elapsed().as_secs_f64() * 1000.0, m.reached));
+                        break;
+                    }
+                    // A reply for another ttl (or another process): keep waiting.
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    break; // reply window expired -> hop stays lost
+                }
+                Err(_) => break,
+            }
+        }
+        match hop {
+            Some((addr, ms, reached)) => {
+                if tx
+                    .send(TraceEvent::Hop(Hop {
+                        idx: ttl as usize,
+                        addr: addr.to_string(),
+                        name: None,
+                        latency_ms: Some(ms),
+                        lost: false,
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+                if reached {
+                    break 'ttls;
+                }
+            }
+            None => {
+                if tx
+                    .send(TraceEvent::Hop(Hop {
+                        idx: ttl as usize,
+                        addr: String::new(),
+                        name: None,
+                        latency_ms: None,
+                        lost: true,
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        // Small gap between probes so routers are not hammered.
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = tx.send(TraceEvent::Done(0));
 }
 
 #[cfg(test)]
