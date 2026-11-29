@@ -421,15 +421,6 @@ fn render_trace(f: &mut Frame, state: &TraceState, view: &ViewStyle) {
     let mut y = header_rows(view);
     let mut overflow = 0;
     for group in &state.groups {
-        if y >= footer_y {
-            overflow += 1;
-            continue;
-        }
-        f.render_widget(
-            Paragraph::new(Line::styled(group.label.as_str(), legend_style(view))),
-            Rect::new(0, y, area.width, 1),
-        );
-        y += 1;
         for panel in &group.hops {
             if y + needed > footer_y {
                 overflow += 1;

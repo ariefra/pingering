@@ -471,13 +471,68 @@ fn pump_once(
             } else {
                 match spawn_runners(&dest, &groups, ctx, tx) {
                     Ok(started) => {
-                        app.start_trace(dest, labels);
+                        app.start_trace(dest, labels, 0);
                         *runners = started;
                     }
                     Err(e) => {
                         if let Some(id) = app.ping().first().map(|h| h.id) {
                             app.set_fatal(id, format!("failed to spawn traceroute: {e}"));
                         }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(step) = app.target_step_requested.take() {
+        *dirty = true;
+        if let Some(idx) = app.active_trace_index() {
+            let count = ctx.hosts.len();
+            if count > 1 {
+                let new_idx = (idx as i32 + step).rem_euclid(count as i32) as usize;
+                let dest = ctx.hosts[new_idx].clone();
+                // The whole trace restarts for the new target: the old
+                // runners die and every hop pinger stops.
+                runners.clear();
+                let (hops, rest): (Vec<_>, Vec<_>) = worker_flags
+                    .drain(..)
+                    .partition(|(kind, _)| matches!(kind, WorkerFlag::Hop { .. }));
+                for (_, flag) in hops {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                *worker_flags = rest;
+                let addrs = resolve_all(&dest, app.selected_family(), app.single);
+                let mut labels: Vec<String> = Vec::new();
+                let mut groups: Vec<(String, bool)> = Vec::new();
+                let (mut v4, mut v6) = (None, None);
+                for ip in &addrs {
+                    if v4.is_none() && ip.is_ipv4() {
+                        v4 = Some(*ip);
+                    }
+                    if v6.is_none() && ip.is_ipv6() {
+                        v6 = Some(*ip);
+                    }
+                }
+                if let Some(ip) = v4 {
+                    labels.push(host_label(&dest, &ip).plain_text());
+                    groups.push((labels.last().unwrap().clone(), false));
+                }
+                if let Some(ip) = v6 {
+                    labels.push(host_label(&dest, &ip).plain_text());
+                    groups.push((labels.last().unwrap().clone(), true));
+                }
+                if groups.is_empty() {
+                    // Unresolvable: keep a raw-target group so traceroute (or
+                    // the retry cycle) reports it.
+                    groups.push((dest.clone(), false));
+                }
+                match spawn_runners(&dest, &groups, ctx, tx) {
+                    Ok(started) => {
+                        app.start_trace(dest, labels, new_idx);
+                        *runners = started;
+                    }
+                    Err(e) => {
+                        app.start_trace(dest.clone(), vec![dest], new_idx);
+                        app.trace_failed(0, format!("failed to spawn traceroute: {e}"));
                     }
                 }
             }

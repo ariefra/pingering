@@ -278,8 +278,14 @@ pub struct App {
     /// The first argv host — the t key's trace destination. None in
     /// `--trace` mode (nothing to toggle back to).
     trace_destination: Option<String>,
+    /// The argv index of the active trace, when it was started from the
+    /// hosts (t key / n-p steps). None in `--trace` mode.
+    trace_target_index: Option<usize>,
     /// Set by the t key; consumed (and cleared) by the event loop.
     pub trace_toggle_requested: bool,
+    /// Set by the n/p keys while tracing; consumed (and cleared) by the
+    /// event loop, which switches the trace to the next/previous host.
+    pub target_step_requested: Option<i32>,
     /// Set by the 1 key; consumed (and cleared) by the event loop, which
     /// re-resolves the hosts with the new [`App::single`] setting.
     pub resolve_requested: bool,
@@ -314,7 +320,9 @@ impl App {
                 .collect(),
             trace: None,
             trace_destination,
+            trace_target_index: None,
             trace_toggle_requested: false,
+            target_step_requested: None,
             resolve_requested: false,
             single: false,
             family_v4: true,
@@ -346,8 +354,10 @@ impl App {
                     })
                     .collect(),
             }),
+            trace_target_index: None,
             trace_destination: None,
             trace_toggle_requested: false,
+            target_step_requested: None,
             resolve_requested: false,
             single: false,
             family_v4: true,
@@ -390,6 +400,8 @@ impl App {
                     self.trace_toggle_requested = true;
                 }
             }
+            (KeyCode::Char('n'), _) => self.trace_target_step(1),
+            (KeyCode::Char('p'), _) => self.trace_target_step(-1),
             (KeyCode::Char('1'), _) => {
                 self.single = !self.single;
                 self.resolve_requested = true;
@@ -642,7 +654,11 @@ impl App {
 
     /// Start tracing `target` (the t key): one group per family label. The
     /// ping panels are kept untouched.
-    pub fn start_trace(&mut self, target: String, labels: Vec<String>) {
+    /// Start tracing `target` (the t key or a target step): one group per
+    /// family label. `index` is the host's position in the argv list. The
+    /// ping panels are kept untouched.
+    pub fn start_trace(&mut self, target: String, labels: Vec<String>, index: usize) {
+        self.trace_target_index = Some(index);
         self.trace = Some(TraceState {
             target,
             groups: labels
@@ -657,6 +673,20 @@ impl App {
                 })
                 .collect(),
         });
+    }
+
+    /// The argv index of the active trace, when it was started from the
+    /// hosts.
+    pub fn active_trace_index(&self) -> Option<usize> {
+        self.trace_target_index
+    }
+
+    /// Queue a next/previous trace-target step (n/p keys, trace mode only
+    /// when the trace came from the hosts).
+    fn trace_target_step(&mut self, step: i32) {
+        if self.trace.is_some() && self.trace_target_index.is_some() {
+            self.target_step_requested = Some(step);
+        }
     }
 
     /// Stop tracing (the t key); the ping panels were kept all along.
@@ -833,7 +863,7 @@ mod tests {
         assert_eq!(app.trace_destination(), Some("127.0.0.1"));
 
         // Starting the trace keeps the ping panels; stopping restores them.
-        app.start_trace("127.0.0.1".into(), vec!["127.0.0.1".into()]);
+        app.start_trace("127.0.0.1".into(), vec!["127.0.0.1".into()], 0);
         assert!(app.tracing());
         assert_eq!(app.ping.len(), 2, "ping panels survive the trace");
         app.stop_trace();

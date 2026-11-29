@@ -360,15 +360,14 @@ fn trace_mode_renders_hop_panels() {
         },
     );
     let buf = render(&app);
-    // Group header row 1, hop label row 2, graph row 3, footer row 23.
-    assert!(row_text(&buf, 1).contains("127.0.0.1"), "group header");
-    let label = row_text(&buf, 2);
+    // Hop label row 1, graph row 2, footer row 23 (no group headers).
+    let label = row_text(&buf, 1);
     assert!(label.contains("127.0.0.1"), "hop ip on the label row");
     assert!(
         label.contains("localhost"),
         "resolved name on the label row"
     );
-    let bar = buf.cell(Position::new(0, 3)).unwrap();
+    let bar = buf.cell(Position::new(0, 2)).unwrap();
     assert_eq!(bar.symbol(), RAMP[4]); // 12/20 of the scale
     assert_eq!(
         bar.fg, YELLOW,
@@ -409,14 +408,13 @@ fn trace_details_render_under_the_hop_graph() {
             seq: 0,
         },
     );
-    let stats_row = row_text(&render(&app), 4);
+    let stats_row = row_text(&render(&app), 3);
     for label in LABELS {
         assert!(stats_row.contains(label), "{label} missing with --details");
     }
 }
 
-// (e3) A dual-stack target renders one group header per family, each with
-// its own hops.
+// (e3) A dual-stack target's hops stack back-to-back (no group headers).
 #[test]
 fn dual_stack_trace_renders_both_families() {
     let mut app = App::new_trace(
@@ -427,11 +425,10 @@ fn dual_stack_trace_renders_both_families() {
     assert!(app.push_hop(0, hop(1, "127.0.0.1", None, false)).is_some());
     assert!(app.push_hop(1, hop(1, "::1", None, false)).is_some());
     let buf = render(&app);
-    // Group 0: header row 1, hop rows 2-3. Group 1: header row 4, hop rows 5-6.
-    assert!(row_text(&buf, 1).contains("127.0.0.1"));
-    assert!(row_text(&buf, 2).contains("127.0.0.1"));
-    assert!(row_text(&buf, 4).contains("::1"));
-    assert!(row_text(&buf, 5).contains("::1"));
+    // Group 0's hop: label row 1, graph row 2. Group 1's hop: label row 3,
+    // graph row 4 (groups stack without headers).
+    assert!(row_text(&buf, 1).contains("127.0.0.1"), "group 0 hop label");
+    assert!(row_text(&buf, 3).contains("::1"), "group 1 hop label");
 }
 
 // (e4) A failed trace shows the reason and the re-trace countdown in the
@@ -460,15 +457,11 @@ fn trace_retry_error_shows_in_footer_and_reset_clears() {
         footer.contains("retrying in 42s"),
         "countdown must stay visible with a long reason: {footer}"
     );
-    // A re-trace resets the group's hop rows; the header stays.
+    // A re-trace resets the group's hop rows.
     app.reset_trace(0);
     let buf = render(&app);
     assert!(
-        row_text(&buf, 1).contains("127.0.0.1"),
-        "group header stays"
-    );
-    assert!(
-        row_text(&buf, 2).trim().is_empty(),
+        row_text(&buf, 1).trim().is_empty(),
         "cleared hops must not render"
     );
     assert!(row_text(&buf, 23).contains("tracing..."));
