@@ -5,7 +5,9 @@ pub const USAGE: &str = "\
 USAGE: pingering [--details] [--legend] [--compact] [-n] [-1] [-4|-6]
                  [--interval <ms>] [--interval-mode <mode>]
                  [--interface <name>] [--bar-style <chars>]
-                 [--color-style <spec>] [--trace <host>] <hosts...>
+                 [--bar-colors <list>] [--multipath <method>]
+                 [--color-style <spec>] [--no-config]
+                 [--trace <host>] <hosts...>
 
   --details        show the detail line under each graph (hidden by
                    default; toggle with d)
@@ -52,7 +54,7 @@ USAGE: pingering [--details] [--legend] [--compact] [-n] [-1] [-4|-6]
   -h, --help       show this help and exit
 
 Keys: 4 ipv4, 6 ipv6, t traceroute (first host), 1 single-family,
-      h legend, s scale,
+      m multipath, h legend, s scale,
       c compact, d details, q / Ctrl+C quit.
 ";
 
