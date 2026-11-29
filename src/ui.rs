@@ -44,6 +44,29 @@ fn band_color(rtt_ms: f64, avg: Option<f64>) -> Color {
     }
 }
 
+/// Vivid colors for `bars=random`.
+const RANDOM_PALETTE: [Color; 8] = [
+    Color::Cyan,
+    Color::Magenta,
+    Color::Green,
+    Color::Yellow,
+    Color::Blue,
+    Color::Red,
+    Color::Gray,
+    ORANGE,
+];
+
+/// A stable per-sample seed for `bars=random`: an FNV-1a hash of the host id
+/// and the probe sequence number, so a bar keeps its color across redraws.
+fn sample_color_seed(host_id: usize, seq: u16) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ (host_id as u64);
+    h = h.wrapping_mul(0x100_0000_01b3);
+    h ^= (seq as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h = h.wrapping_mul(0x100_0000_01b3);
+    h ^= h >> 33;
+    h
+}
+
 /// Rows one host panel occupies: one in compact mode, else label + graph,
 /// plus the detail line when shown. Panels stack tightly; a hidden detail
 /// row collapses.
@@ -299,9 +322,15 @@ fn render_graph(f: &mut Frame, graph: Rect, host: &HostState, nice: f64, view: &
             continue; // loss: blank column
         };
         let step = ((rtt / nice * top).round() as usize).clamp(0, view.bar_ramp.len() - 1);
-        // --bar-colors gives one color per ramp level, overriding both the
-        // single --color-style bars color and the latency bands.
-        let color = if view.bar_colors.is_empty() {
+        // `bars=random` gives each sample a random color from the palette,
+        // stable per (host, probe seq) so bars keep their color across
+        // redraws; lost samples stay blank. Otherwise --bar-colors gives one
+        // color per ramp level, overriding both the single --color-style
+        // bars color and the latency bands.
+        let color = if view.colors.bars_random {
+            RANDOM_PALETTE
+                [(sample_color_seed(host.id, sample.seq) % RANDOM_PALETTE.len() as u64) as usize]
+        } else if view.bar_colors.is_empty() {
             view.colors.bars.unwrap_or_else(|| band_color(rtt, avg))
         } else {
             let cn = view.bar_colors.len();

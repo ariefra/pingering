@@ -31,6 +31,9 @@ pub enum Family {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub rtt_ms: Option<f64>,
+    /// The worker's probe sequence number — stable per sample, so
+    /// `bars=random` colors do not flicker across redraws.
+    pub seq: u16,
 }
 
 /// A host label as structured spans: an optional prefix (the trace hop
@@ -68,6 +71,9 @@ impl Label {
 pub struct ColorStyle {
     pub title: Option<Color>,
     pub bars: Option<Color>,
+    /// `bars=random`: every sample gets a random color (lost samples stay
+    /// blank); overrides `bars` and the latency bands.
+    pub bars_random: bool,
     pub details: Option<Color>,
     pub legend: Option<Color>,
     pub scale: Option<Color>,
@@ -97,11 +103,21 @@ pub fn parse_color_style(spec: &str) -> Result<ColorStyle, String> {
         };
         let key = key.trim();
         let value = value.trim();
+        // `bars=random`: every sample gets a random color (lost samples stay
+        // blank); the slot stays unset so `bars=<color>` still applies when
+        // random is not requested.
+        if key == "bars" && value == "random" {
+            if style.bars_random {
+                return Err("duplicate --color-style key 'bars'".into());
+            }
+            style.bars_random = true;
+            continue;
+        }
         let slot = match key {
             "title" => &mut style.title,
             "bars" => &mut style.bars,
             "details" => &mut style.details,
-            "legend" => &mut style.legend,
+            "legend" | "legends" => &mut style.legend,
             "scale" => &mut style.scale,
             "hop" => &mut style.hop,
             "ip" => &mut style.ip,
@@ -762,7 +778,13 @@ mod tests {
         assert!(!app.remove_ping_host(0), "second removal fails");
         assert_eq!(app.ping.len(), 2);
         // Samples still route to the surviving ids.
-        app.push_sample(added, Sample { rtt_ms: Some(5.0) });
+        app.push_sample(
+            added,
+            Sample {
+                rtt_ms: Some(5.0),
+                seq: 0,
+            },
+        );
         let added_host = app.ping.iter().find(|h| h.id == added).unwrap();
         assert_eq!(Stats::from_totals(&added_host.totals).received, 1);
     }

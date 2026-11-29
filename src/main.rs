@@ -8,6 +8,7 @@
 
 mod app;
 mod cli;
+mod config;
 mod ping;
 mod stats;
 mod trace;
@@ -98,7 +99,27 @@ fn run() -> i32 {
             Err(_) => return usage_error("arguments must be valid UTF-8"),
         }
     }
-    let cli = match cli::parse(&args) {
+    // Config file: generated with all defaults commented when missing,
+    // parsed when present — unless --no-config is given. Its values are the
+    // base defaults; argv flags override them.
+    let no_config = args.iter().any(|a| a == "--no-config");
+    let cfg = if no_config {
+        cli::Config::default()
+    } else {
+        match config::path() {
+            Some(path) => {
+                if let Err(e) = config::ensure_template(&path) {
+                    error_ln(&format!("warning: cannot write {}: {e}", path.display()));
+                }
+                match config::load(&path) {
+                    Ok(cfg) => cfg,
+                    Err(e) => return usage_error(&e),
+                }
+            }
+            None => cli::Config::default(),
+        }
+    };
+    let cli = match cli::parse_with_config(&args, &cfg) {
         Parsed::Help => {
             let _ = io::stdout().write_all(USAGE.as_bytes());
             let _ = io::stdout().flush();

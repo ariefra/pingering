@@ -86,7 +86,13 @@ fn first_ramp_x(buf: &Buffer, y: u16) -> Option<u16> {
 /// `ms` before the case under test pushes its own sample.
 fn seed_average(app: &mut App, n: usize, ms: f64) {
     for _ in 0..n {
-        app.push_sample(0, Sample { rtt_ms: Some(ms) });
+        app.push_sample(
+            0,
+            Sample {
+                rtt_ms: Some(ms),
+                seq: 0,
+            },
+        );
     }
 }
 
@@ -108,8 +114,20 @@ fn hop(idx: usize, addr: &str, name: Option<&str>, lost: bool) -> Hop {
 #[test]
 fn default_view_hides_stats() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
-    app.push_sample(0, Sample { rtt_ms: Some(30.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(30.0),
+            seq: 1,
+        },
+    );
     let text = all_text(&render(&app));
     for label in LABELS {
         assert!(!text.contains(label), "{label} must be hidden by default");
@@ -120,7 +138,13 @@ fn default_view_hides_stats() {
 #[test]
 fn d_key_shows_stats() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     press(&mut app, 'd');
     // One line: every label on the same row (row 3, under label+graph).
     let stats_row = row_text(&render(&app), 3);
@@ -142,7 +166,13 @@ fn details_flag_shows_from_start() {
             ..ViewStyle::default()
         },
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let stats_row = row_text(&render(&app), 3);
     for label in LABELS {
         assert!(stats_row.contains(label), "{label} missing with --details");
@@ -153,7 +183,13 @@ fn details_flag_shows_from_start() {
 #[test]
 fn toggle_round_trip() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     press(&mut app, 'd');
     assert!(all_text(&render(&app)).contains("Current"));
     press(&mut app, 'd');
@@ -171,9 +207,27 @@ fn two_hosts_render_two_collapsed_graphs() {
         vec![Label::plain("127.0.0.1"), Label::plain("localhost")],
         ViewStyle::default(),
     );
-    app.push_sample(0, Sample { rtt_ms: Some(10.0) });
-    app.push_sample(0, Sample { rtt_ms: Some(20.0) }); // avg 15: 20 -> 1.33x orange, top of the ramp
-    app.push_sample(1, Sample { rtt_ms: Some(5.0) }); // avg 5: 5 -> 1x yellow, top of the ramp
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(10.0),
+            seq: 0,
+        },
+    );
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(20.0),
+            seq: 1,
+        },
+    ); // avg 15: 20 -> 1.33x orange, top of the ramp
+    app.push_sample(
+        1,
+        Sample {
+            rtt_ms: Some(5.0),
+            seq: 0,
+        },
+    ); // avg 5: 5 -> 1x yellow, top of the ramp
     let buf = render(&app);
     assert!(row_text(&buf, 1).contains("127.0.0.1"));
     assert!(row_text(&buf, 3).contains("localhost"));
@@ -199,8 +253,20 @@ fn two_hosts_expand_to_three_rows_with_details() {
             ..ViewStyle::default()
         },
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
-    app.push_sample(1, Sample { rtt_ms: Some(5.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
+    app.push_sample(
+        1,
+        Sample {
+            rtt_ms: Some(5.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     assert!(row_text(&buf, 1).contains("127.0.0.1"));
     assert!(row_text(&buf, 3).contains("Current"), "host 0 detail line");
@@ -223,7 +289,13 @@ fn band_colors_follow_the_average() {
     ] {
         let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
         seed_average(&mut app, 100, 40.0);
-        app.push_sample(0, Sample { rtt_ms: Some(rtt) });
+        app.push_sample(
+            0,
+            Sample {
+                rtt_ms: Some(rtt),
+                seq: 0,
+            },
+        );
         // Single host: label row 1, graph row 2; 101 samples scroll the
         // 40-column window, so the newest sample is at x=39.
         let buf = render(&app);
@@ -239,8 +311,20 @@ fn band_colors_follow_the_average() {
 #[test]
 fn lost_sample_renders_blank() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(50.0) });
-    app.push_sample(0, Sample { rtt_ms: None }); // newest sample lost
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(50.0),
+            seq: 0,
+        },
+    );
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: None,
+            seq: 1,
+        },
+    ); // newest sample lost
     let buf = render(&app);
     // Two samples grow from the left: oldest at x=0, newest at x=1.
     let newest = buf.cell(Position::new(1, 2)).unwrap();
@@ -268,7 +352,13 @@ fn trace_mode_renders_hop_panels() {
         app.push_hop(0, hop(2, "", None, true)).is_none(),
         "an unresponsive hop must not get a pinger"
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     // Group header row 1, hop label row 2, graph row 3, footer row 23.
     assert!(row_text(&buf, 1).contains("127.0.0.1"), "group header");
@@ -312,7 +402,13 @@ fn trace_details_render_under_the_hop_graph() {
         },
     );
     assert!(app.push_hop(0, hop(1, "127.0.0.1", None, false)).is_some());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let stats_row = row_text(&render(&app), 4);
     for label in LABELS {
         assert!(stats_row.contains(label), "{label} missing with --details");
@@ -402,7 +498,13 @@ fn paused_worker_shows_message_on_label_row() {
 #[test]
 fn legend_hidden_by_default_shown_with_flag() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     let text = all_text(&buf);
     assert!(
@@ -426,7 +528,13 @@ fn legend_hidden_by_default_shown_with_flag() {
             ..ViewStyle::default()
         },
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     let hint = row_text(&buf, 1);
     // Every toggle key is listed in the legend (its own header row).
@@ -454,7 +562,13 @@ fn legend_hidden_by_default_shown_with_flag() {
 #[test]
 fn h_and_s_keys_toggle_legend_and_scale_independently() {
     let mut app = App::new_ping(vec![Label::plain("127.0.0.1")], ViewStyle::default());
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
 
     press(&mut app, 'h');
     let buf = render(&app);
@@ -497,8 +611,20 @@ fn compact_renders_one_line_per_host() {
             ..ViewStyle::default()
         },
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
-    app.push_sample(1, Sample { rtt_ms: Some(5.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
+    app.push_sample(
+        1,
+        Sample {
+            rtt_ms: Some(5.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     // One row each: label + bars + compact details on row 1 and row 2.
     let row0 = row_text(&buf, 1);
@@ -523,7 +649,13 @@ fn c_key_toggles_compact_and_ctrl_c_quits() {
         vec![Label::plain("127.0.0.1"), Label::plain("localhost")],
         ViewStyle::default(),
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     // Default: two-row panels -> host 1's label on row 3.
     assert!(row_text(&render(&app), 3).contains("localhost"));
     press(&mut app, 'c');
@@ -555,9 +687,27 @@ fn bar_style_swaps_the_ramp_characters() {
         },
     );
     seed_average(&mut app, 10, 40.0);
-    app.push_sample(0, Sample { rtt_ms: Some(20.0) }); // 20/100*2 = 0.4 -> '.' (bottom)
-    app.push_sample(0, Sample { rtt_ms: Some(40.0) }); // 40/100*2 = 0.8 -> 'o' (middle)
-    app.push_sample(0, Sample { rtt_ms: Some(90.0) }); // nice 100: 90/100*2 = 1.8 -> 'O' (top)
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(20.0),
+            seq: 1,
+        },
+    ); // 20/100*2 = 0.4 -> '.' (bottom)
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(40.0),
+            seq: 1,
+        },
+    ); // 40/100*2 = 0.8 -> 'o' (middle)
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(90.0),
+            seq: 2,
+        },
+    ); // nice 100: 90/100*2 = 1.8 -> 'O' (top)
     let buf = render(&app);
     // 13 samples grow from the left: oldest at x=0, newest (90 ms) at x=12 —
     // nice_scale(90) = 100, colored red (90 against a ~42 average).
@@ -593,7 +743,13 @@ fn color_style_applies_to_elements() {
             ..ViewStyle::default()
         },
     );
-    app.push_sample(0, Sample { rtt_ms: Some(12.0) });
+    app.push_sample(
+        0,
+        Sample {
+            rtt_ms: Some(12.0),
+            seq: 0,
+        },
+    );
     let buf = render(&app);
     assert_eq!(
         buf.cell(Position::new(0, 0)).unwrap().fg,

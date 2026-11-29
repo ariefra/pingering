@@ -39,7 +39,9 @@ USAGE: pingering [--details] [--legend] [--compact] [-n] [-1] [-4|-6]
                    comma-separated key=value colors for title, bars,
                    details, legend, scale, hop, ip, name, errors, message;
                    values: red, green, blue, yellow, magenta, cyan, white,
-                   gray, dark-gray, orange, black, #rrggbb, or default
+                   gray, dark-gray, orange, black, #rrggbb, random (bars
+                   only), or default
+  --no-config      skip reading and generating ~/.config/pingering.conf
   --trace <host>   traceroute mode: one target, no positional hosts; every
                    hop with an address is live-pinged, and the trace
                    repeats after 60 s when nothing is found or traceroute
@@ -53,6 +55,52 @@ Keys: 4 ipv4, 6 ipv6, t traceroute (first host), 1 single-family,
 
 /// Ping cadence when --interval is not given.
 pub const DEFAULT_INTERVAL_MS: u64 = 1000;
+/// Ping cadence sharing when --interval-mode is not given.
+pub const DEFAULT_INTERVAL_MODE: IntervalMode = IntervalMode::Sequence;
+/// One address per family per name by default (-1).
+pub const DEFAULT_SINGLE: bool = true;
+/// The default bar height ramp: a thinner block ramp.
+pub const DEFAULT_BAR_STYLE: &str = "⎽🬞🬦🮈";
+/// The default per-element colors: `bars=random` gives every sample a
+/// random color (lost samples stay blank).
+pub const DEFAULT_COLOR_STYLE: &str = "title=green,details=#444444,bars=random,legends=#444444";
+
+/// File/merged configuration values; argv flags override these, and these
+/// override the built-in defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub details: bool,
+    pub legend: bool,
+    pub scale: bool,
+    pub compact: bool,
+    pub single: bool,
+    pub interval_ms: u64,
+    pub interval_mode: IntervalMode,
+    pub interface: Option<String>,
+    pub bar_style: Option<String>,
+    pub bar_colors: Option<String>,
+    pub color_style: Option<String>,
+    pub family: Family,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            details: true,
+            legend: false,
+            scale: false,
+            compact: false,
+            single: DEFAULT_SINGLE,
+            interval_ms: DEFAULT_INTERVAL_MS,
+            interval_mode: DEFAULT_INTERVAL_MODE,
+            interface: None,
+            bar_style: Some(DEFAULT_BAR_STYLE.to_string()),
+            bar_colors: None,
+            color_style: Some(DEFAULT_COLOR_STYLE.to_string()),
+            family: Family::Both,
+        }
+    }
+}
 
 /// How multiple hosts share the ping cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,14 +164,24 @@ pub enum Parsed {
     Error(String),
 }
 
-pub fn parse(args: &[String]) -> Parsed {
-    let mut details = false;
+/// Parse argv with the built-in defaults (no config file). Test-only: the
+/// binary always parses with a loaded config.
+#[cfg(test)]
+pub(crate) fn parse(args: &[String]) -> Parsed {
+    parse_with_config(args, &Config::default())
+}
+
+/// Parse argv with `cfg` as the base defaults: argv flags override config
+/// values, which override the built-in defaults.
+pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
+    let mut details_set = false;
     let mut legend = false;
     let mut compact = false;
     let mut no_resolve = false;
-    let mut single = false;
+    let mut single_set = false;
     let mut v4 = false;
     let mut v6 = false;
+    let mut no_config = false;
     let mut interval_ms: Option<u64> = None;
     let mut interval_mode: Option<IntervalMode> = None;
     let mut interface: Option<String> = None;
@@ -148,10 +206,10 @@ pub fn parse(args: &[String]) -> Parsed {
             "--" => flags_done = true,
             "-h" | "--help" => return Parsed::Help,
             "--details" => {
-                if details {
+                if details_set {
                     return Parsed::Error("duplicate --details".into());
                 }
-                details = true;
+                details_set = true;
             }
             "--legend" => {
                 if legend {
@@ -227,10 +285,16 @@ pub fn parse(args: &[String]) -> Parsed {
                 color_style = Some(value.clone());
             }
             "-1" => {
-                if single {
+                if single_set {
                     return Parsed::Error("duplicate -1".into());
                 }
-                single = true;
+                single_set = true;
+            }
+            "--no-config" => {
+                if no_config {
+                    return Parsed::Error("duplicate --no-config".into());
+                }
+                no_config = true;
             }
             "-n" => {
                 if no_resolve {
@@ -328,10 +392,19 @@ pub fn parse(args: &[String]) -> Parsed {
         (true, false) => Family::V4,
         (false, true) => Family::V6,
         // No flag, or both flags: both families.
-        _ => Family::Both,
+        _ => cfg.family,
     };
-    let interval_ms = interval_ms.unwrap_or(DEFAULT_INTERVAL_MS);
-    let interval_mode = interval_mode.unwrap_or(IntervalMode::Burst);
+    let interval_ms = interval_ms.unwrap_or(cfg.interval_ms);
+    let interval_mode = interval_mode.unwrap_or(cfg.interval_mode);
+    let interface = interface.or_else(|| cfg.interface.clone());
+    let bar_style = bar_style.or_else(|| cfg.bar_style.clone());
+    let bar_colors = bar_colors.or_else(|| cfg.bar_colors.clone());
+    let color_style = color_style.or_else(|| cfg.color_style.clone());
+    let details = details_set || cfg.details;
+    let legend = legend || cfg.legend;
+    let compact = compact || cfg.compact;
+    let no_resolve = no_resolve;
+    let single = single_set || cfg.single;
     match trace {
         Some(target) => Parsed::Run(Cli {
             details,
@@ -385,7 +458,8 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Parsed {
-        parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        parse(&owned)
     }
 
     #[test]
@@ -396,7 +470,7 @@ mod tests {
                 legend: _,
                 compact: _,
                 no_resolve: _,
-                single: _,
+                single,
                 interval_ms,
                 interval_mode,
                 interface: _,
@@ -409,7 +483,8 @@ mod tests {
                 assert!(details);
                 assert_eq!(hosts, ["a.example", "b.example"]);
                 assert_eq!(interval_ms, DEFAULT_INTERVAL_MS);
-                assert_eq!(interval_mode, IntervalMode::Burst);
+                assert_eq!(interval_mode, DEFAULT_INTERVAL_MODE);
+                assert!(single, "single is on by default");
             }
             other => panic!("expected a ping run, got {other:?}"),
         }
@@ -689,7 +764,9 @@ mod tests {
                 family: _,
                 mode: CliMode::Ping { hosts },
             }) => {
-                assert!(!details);
+                // details defaults to true (config default); `--details` after
+                // `--` is a host, not the flag.
+                assert!(details);
                 assert_eq!(hosts, ["-x", "--details"]);
             }
             other => panic!("expected hosts after --, got {other:?}"),

@@ -119,6 +119,21 @@ rebuilds wait again, retrying every 60 s until the network is back.
 | `d` | toggle the detail line |
 | `q`, `Ctrl+C` | quit (exit 0) |
 
+## Configuration
+
+On first run (unless `--no-config` is given) pingering generates
+`~/.config/pingering.conf` with every default commented out — uncomment a
+line to change it. Values in the file are overrides by argv flags. Keys:
+`details`, `legend`, `scale`, `compact`, `single`, `interval`,
+`interval-mode`, `interface`, `bar-style`, `bar-colors`, `color-style`,
+`family` (`v4`/`v6`/`both`).
+
+Defaults: one address per family (`single`), sequence scheduling, the detail
+line on, the thin bar ramp `⎽🬞🬦🮈`, and
+`color-style = title=green,details=#444444,bars=random,legends=#444444` —
+`bars=random` gives every sample a random color from a vivid palette (stable
+per probe, so bars don't flicker); lost samples stay blank.
+
 ## Requirements
 
 - Linux with ICMP ping sockets permitted: `net.ipv4.ping_group_range` must

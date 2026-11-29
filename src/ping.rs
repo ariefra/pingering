@@ -309,7 +309,7 @@ pub fn run_worker(
             if tx
                 .send(WorkerEvent::Sample {
                     host,
-                    sample: Sample { rtt_ms },
+                    sample: Sample { rtt_ms, seq },
                 })
                 .is_err()
             {
