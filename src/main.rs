@@ -221,6 +221,8 @@ fn run() -> i32 {
         None => App::new_ping(ping_hosts.iter().map(|(l, _)| l.clone()).collect(), view),
     };
     app.set_family(cli.family);
+    app.single = cli.single;
+    app.multipath = cli.multipath;
     app.interface_name = cli.interface.clone();
 
     // Panic hook BEFORE terminal init: restore raw mode / alternate screen,
@@ -495,53 +497,17 @@ fn pump_once(
             if count > 1 {
                 let new_idx = (idx as i32 + step).rem_euclid(count as i32) as usize;
                 let dest = ctx.hosts[new_idx].clone();
-                // The whole trace restarts for the new target: the old
-                // runners die and every hop pinger stops.
-                runners.clear();
-                let (hops, rest): (Vec<_>, Vec<_>) = worker_flags
-                    .drain(..)
-                    .partition(|(kind, _)| matches!(kind, WorkerFlag::Hop { .. }));
-                for (_, flag) in hops {
-                    flag.store(true, Ordering::Relaxed);
-                }
-                *worker_flags = rest;
-                let addrs = resolve_all(&dest, app.selected_family(), app.single);
-                let mut labels: Vec<String> = Vec::new();
-                let mut groups: Vec<(String, bool)> = Vec::new();
-                let (mut v4, mut v6) = (None, None);
-                for ip in &addrs {
-                    if v4.is_none() && ip.is_ipv4() {
-                        v4 = Some(*ip);
-                    }
-                    if v6.is_none() && ip.is_ipv6() {
-                        v6 = Some(*ip);
-                    }
-                }
-                if let Some(ip) = v4 {
-                    labels.push(host_label(&dest, &ip).plain_text());
-                    groups.push((labels.last().unwrap().clone(), false));
-                }
-                if let Some(ip) = v6 {
-                    labels.push(host_label(&dest, &ip).plain_text());
-                    groups.push((labels.last().unwrap().clone(), true));
-                }
-                if groups.is_empty() {
-                    // Unresolvable: keep a raw-target group so traceroute (or
-                    // the retry cycle) reports it.
-                    groups.push((dest.clone(), false));
-                }
-                match spawn_runners(&dest, &groups, ctx) {
-                    Ok(started) => {
-                        app.start_trace(dest, labels, new_idx);
-                        *runners = started;
-                    }
-                    Err(e) => {
-                        app.start_trace(dest.clone(), vec![dest], new_idx);
-                        app.trace_failed(0, format!("failed to spawn traceroute: {e}"));
-                    }
-                }
+                restart_trace_now(app, runners, worker_flags, ctx, &dest, new_idx);
             }
         }
+    }
+    if app.trace_restart_requested && app.tracing() {
+        app.trace_restart_requested = false;
+        // Restart the current target so the changed multipath method applies.
+        let dest = app.trace_target().unwrap_or("").to_string();
+        let idx = app.active_trace_index().unwrap_or(0);
+        restart_trace_now(app, runners, worker_flags, ctx, &dest, idx);
+        *dirty = true;
     }
     if app.resolve_requested {
         app.resolve_requested = false;
@@ -638,6 +604,63 @@ fn pump_once(
         *dirty = false;
     }
     Ok(app.quit)
+}
+
+/// Restart the trace for `dest` at argv index `new_idx`: the old runners and
+/// hop pingers die, groups re-resolve per family, and fresh runners spawn
+/// with the current multipath setting.
+fn restart_trace_now(
+    app: &mut App,
+    runners: &mut Vec<(trace::TraceSource, bool)>,
+    worker_flags: &mut Vec<(WorkerFlag, Arc<AtomicBool>)>,
+    ctx: &mut PingCtx,
+    dest: &str,
+    new_idx: usize,
+) {
+    // The old trace dies: runners drop (children killed), hop pingers stop.
+    runners.clear();
+    let (hops, rest): (Vec<_>, Vec<_>) = worker_flags
+        .drain(..)
+        .partition(|(kind, _)| matches!(kind, WorkerFlag::Hop { .. }));
+    for (_, flag) in hops {
+        flag.store(true, Ordering::Relaxed);
+    }
+    *worker_flags = rest;
+    let addrs = resolve_all(dest, app.selected_family(), app.single);
+    let mut labels: Vec<String> = Vec::new();
+    let mut groups: Vec<(String, bool)> = Vec::new();
+    let (mut v4, mut v6) = (None, None);
+    for ip in &addrs {
+        if v4.is_none() && ip.is_ipv4() {
+            v4 = Some(*ip);
+        }
+        if v6.is_none() && ip.is_ipv6() {
+            v6 = Some(*ip);
+        }
+    }
+    if let Some(ip) = v4 {
+        labels.push(host_label(dest, &ip).plain_text());
+        groups.push((labels.last().unwrap().clone(), false));
+    }
+    if let Some(ip) = v6 {
+        labels.push(host_label(dest, &ip).plain_text());
+        groups.push((labels.last().unwrap().clone(), true));
+    }
+    if groups.is_empty() {
+        // Unresolvable: keep a raw-target group so traceroute (or the retry
+        // cycle) reports it.
+        groups.push((dest.to_string(), false));
+    }
+    match spawn_runners(dest, &groups, ctx) {
+        Ok(started) => {
+            app.start_trace(dest.to_string(), labels, new_idx);
+            *runners = started;
+        }
+        Err(e) => {
+            app.start_trace(dest.to_string(), vec![dest.to_string()], new_idx);
+            app.trace_failed(0, format!("failed to spawn traceroute: {e}"));
+        }
+    }
 }
 
 /// Spawn the traceroute runners for one target's family groups: a native

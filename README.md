@@ -72,7 +72,7 @@ Hidden detail lines collapse: with details off each host is just two rows.
 | Flag | Meaning |
 | --- | --- |
 | `--details` | show the detail line under each graph. **Hidden by default**; `d` toggles it at any time. |
-| `--legend` | show the key bindings (header) and each graph's scale. **Hidden by default**. |
+| `--legend` | show the key bindings (two header rows) and each graph's scale. **Hidden by default**. |
 | `-n` | do not resolve names: trace hops show bare IPs |
 | `-1` | at most one address per family per name (default: all addresses) |
 | `-4` | IPv4 only (default: both families) |
@@ -121,7 +121,7 @@ multiple paths; every distinct next hop gets its own row.
 | `6` | toggle the IPv6 family and re-resolve (the last enabled family can't be disabled) |
 | `t` | toggle traceroute mode for the first host (ping mode with hosts only) |
 | `1` | toggle one-address-per-family and re-resolve the hosts |
-| `h` | toggle the legend (key bindings in the header) |
+| `h` | toggle the legend (key bindings in the two header rows) |
 | `s` | toggle the scale hints |
 | `c` | toggle compact mode (one line per host) |
 | `d` | toggle the detail line |

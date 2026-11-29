@@ -96,12 +96,10 @@ pub fn render(f: &mut Frame, app: &App) {
     }
 }
 
-/// Header row 0: mode title left (colored by `title`); with the legend, the
-/// key hint right (colored by `legend`).
-/// Header rows: the title row, plus the legend row when the legend is on
-/// (the full key list no longer fits beside the title).
+/// Header rows: the title row, plus two legend rows when the legend is on
+/// (the key list is split across both — one row overflows narrow terminals).
 fn header_rows(view: &ViewStyle) -> u16 {
-    if view.legend { 2 } else { 1 }
+    if view.legend { 3 } else { 1 }
 }
 
 fn render_header(f: &mut Frame, title: &str, app: &App) {
@@ -117,40 +115,68 @@ fn render_header(f: &mut Frame, title: &str, app: &App) {
         Rect::new(0, 0, area.width, 1),
     );
     if view.legend {
-        f.render_widget(
-            Paragraph::new(legend_line(app)),
-            Rect::new(0, 1, area.width, 1),
-        );
+        let [targets, view_keys] = legend_rows(app);
+        f.render_widget(Paragraph::new(targets), Rect::new(0, 1, area.width, 1));
+        f.render_widget(Paragraph::new(view_keys), Rect::new(0, 2, area.width, 1));
     }
 }
 
-/// The legend line: every toggle key with a check mark when active, plus the
-/// bound interface when one is set.
-fn legend_line(app: &App) -> Line<'static> {
-    let items: [(&str, bool); 8] = [
+/// The legend rows: every toggle key with a check mark when active, plus the
+/// bound interface when one is set. Split in two rows so the list fits
+/// narrow terminals: target/scheduling keys first, then the view keys.
+fn legend_rows(app: &App) -> [Line<'static>; 2] {
+    const SEP: &str = "  ";
+    let marked = |text: &mut String, item: &str, on: bool| {
+        text.push_str(if on { "✓" } else { "·" });
+        text.push_str(item);
+    };
+    let mp_text = match app.multipath {
+        Some(crate::probe::Multipath::Paris) => "m:paris",
+        Some(crate::probe::Multipath::Dublin) => "m:dublin",
+        None => "m:none",
+    };
+    let target_items = [
         ("4:ipv4", app.family_v4),
         ("6:ipv6", app.family_v6),
         ("t:trace", app.tracing()),
         ("1:single", app.single),
-        ("h:legend", true), // the legend row is shown, so it is active
+        (mp_text, app.multipath.is_some()),
+    ];
+    let mut targets = String::new();
+    for (i, (item, on)) in target_items.iter().enumerate() {
+        if i > 0 {
+            targets.push_str(SEP);
+        }
+        marked(&mut targets, item, *on);
+    }
+    let mut target_spans: Vec<Span> = vec![Span::styled(targets, legend_style(&app.view))];
+    if let Some(iface) = &app.interface_name {
+        target_spans.push(Span::styled(
+            format!("{SEP}if:{iface}"),
+            legend_style(&app.view),
+        ));
+    }
+
+    let view_items = [
+        ("h:legend", true), // the legend is shown, so it is active
         ("s:scale", app.view.scale),
         ("c:compact", app.view.compact),
         ("d:details", app.view.details),
     ];
-    let mut spans: Vec<Span> = items
-        .iter()
-        .map(|(text, on)| {
-            Span::styled(
-                format!("{}{text}", if *on { "✓" } else { "·" }),
-                legend_style(&app.view),
-            )
-        })
-        .collect();
-    if let Some(iface) = &app.interface_name {
-        spans.push(Span::styled(format!("if:{iface}"), legend_style(&app.view)));
+    let mut view_keys = String::new();
+    for (i, (item, on)) in view_items.iter().enumerate() {
+        if i > 0 {
+            view_keys.push_str(SEP);
+        }
+        marked(&mut view_keys, item, *on);
     }
-    spans.push(Span::raw(" q:quit"));
-    Line::from(spans)
+    // Quit is an action, not a toggle: no active mark.
+    view_keys.push_str(SEP);
+    view_keys.push_str("q:quit");
+    [
+        Line::from(target_spans),
+        Line::from(Span::styled(view_keys, legend_style(&app.view))),
+    ]
 }
 
 /// The legend color for dim informational text (hints, headers, overflow).

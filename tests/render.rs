@@ -535,24 +535,22 @@ fn legend_hidden_by_default_shown_with_flag() {
         },
     );
     let buf = render(&app);
-    let hint = row_text(&buf, 1);
-    // Every toggle key is listed in the legend (its own header row).
-    for key in [
-        "4:ipv4",
-        "6:ipv6",
-        "t:trace",
-        "1:single",
-        "h:legend",
-        "s:scale",
-        "c:compact",
-        "d:details",
-        "q:quit",
-    ] {
-        assert!(hint.contains(key), "legend must list {key}: {hint}");
+    // The legend is split across two header rows: target/scheduling keys,
+    // then the view keys (one row would overflow narrow terminals).
+    let targets = row_text(&buf, 1);
+    for key in ["4:ipv4", "6:ipv6", "t:trace", "1:single"] {
+        assert!(
+            targets.contains(key),
+            "legend row 1 must list {key}: {targets}"
+        );
+    }
+    let keys = row_text(&buf, 2);
+    for key in ["h:legend", "s:scale", "c:compact", "d:details", "q:quit"] {
+        assert!(keys.contains(key), "legend row 2 must list {key}: {keys}");
     }
     assert!(
-        row_text(&buf, 2).contains("scale"),
-        "scale hint with --legend"
+        row_text(&buf, 3).contains("scale"),
+        "scale hint with --legend (below both legend rows)"
     );
 }
 
@@ -572,22 +570,26 @@ fn h_and_s_keys_toggle_legend_and_scale_independently() {
     press(&mut app, 'h');
     let buf = render(&app);
     assert!(
-        row_text(&buf, 1).contains("d:details"),
-        "h shows the keys hint"
+        row_text(&buf, 1).contains("t:trace"),
+        "h shows the legend (target keys row)"
     );
     assert!(
-        !row_text(&buf, 2).contains("scale"),
+        row_text(&buf, 2).contains("d:details"),
+        "h shows the legend (view keys row)"
+    );
+    assert!(
+        !row_text(&buf, 3).contains("scale"),
         "h must not touch the scale hints"
     );
 
     press(&mut app, 's');
     let buf = render(&app);
     assert!(
-        row_text(&buf, 2).contains("scale"),
+        row_text(&buf, 3).contains("scale"),
         "s shows the scale hints"
     );
     assert!(
-        row_text(&buf, 1).contains("d:details"),
+        row_text(&buf, 2).contains("d:details"),
         "s must not touch the legend"
     );
 

@@ -299,6 +299,12 @@ pub struct App {
     /// The interface sockets and traceroute bind to (`--interface`), shown
     /// in the legend.
     pub interface_name: Option<String>,
+    /// Multipath discovery method for the native traceroute (`--multipath`,
+    /// cycled with the m key); None disables multipath.
+    pub multipath: Option<crate::probe::Multipath>,
+    /// Set by the m key while tracing; consumed (and cleared) by the event
+    /// loop, which restarts the trace so the new method applies.
+    pub trace_restart_requested: bool,
     pub view: ViewStyle,
     pub quit: bool,
     next_ping_id: usize,
@@ -328,6 +334,8 @@ impl App {
             family_v4: true,
             family_v6: true,
             interface_name: None,
+            multipath: None,
+            trace_restart_requested: false,
             view,
             quit: false,
             next_ping_id: 0,
@@ -363,6 +371,8 @@ impl App {
             family_v4: true,
             family_v6: true,
             interface_name: None,
+            multipath: None,
+            trace_restart_requested: false,
             view,
             quit: false,
             next_ping_id: 0,
@@ -417,6 +427,18 @@ impl App {
             (KeyCode::Char('6'), _) if !(self.family_v6 && !self.family_v4) => {
                 self.family_v6 = !self.family_v6;
                 self.resolve_requested = true;
+            }
+            // m cycles multipath discovery none -> paris -> dublin -> none;
+            // a running trace restarts so the new method applies.
+            (KeyCode::Char('m'), _) => {
+                self.multipath = match self.multipath {
+                    None => Some(crate::probe::Multipath::Paris),
+                    Some(crate::probe::Multipath::Paris) => Some(crate::probe::Multipath::Dublin),
+                    Some(crate::probe::Multipath::Dublin) => None,
+                };
+                if self.trace.is_some() {
+                    self.trace_restart_requested = true;
+                }
             }
             _ => {}
         }
@@ -708,6 +730,11 @@ impl App {
     /// The active trace state, when tracing.
     pub fn trace(&self) -> Option<&TraceState> {
         self.trace.as_ref()
+    }
+
+    /// The trace target currently being traced (raw argv form).
+    pub fn trace_target(&self) -> Option<&str> {
+        self.trace.as_ref().map(|t| t.target.as_str())
     }
 
     /// Current ping host addresses with their ids (for the 1-key re-resolve
