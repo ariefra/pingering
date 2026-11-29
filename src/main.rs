@@ -52,6 +52,7 @@ struct PingCtx {
     ifbind: Option<ping::IfBind>,
     mode: IntervalMode,
     probe: crate::probe::ProbeKind,
+    multipath: Option<crate::probe::Multipath>,
     interface: Option<String>,
     no_resolve: bool,
     hosts: Vec<String>,
@@ -149,6 +150,7 @@ fn run() -> i32 {
         resolved: Vec::new(),
         mode: cli.interval_mode,
         probe: cli.probe,
+        multipath: cli.multipath,
         interface: cli.interface.clone(),
         no_resolve: cli.no_resolve,
         hosts: Vec::new(),
@@ -665,12 +667,26 @@ fn spawn_runners(
                     IpAddr::V6(_) => None,
                 });
             match v4 {
-                Some(v4) => trace::TraceSource::Native(trace::NativeTrace::spawn(
-                    v4,
-                    ctx.probe,
-                    ctx.ifbind,
-                    Duration::from_secs(2),
-                )?),
+                Some(v4) => {
+                    // Prefer the native custom-packet engine; fall back to the
+                    // subprocess when raw sockets are not available (EPERM).
+                    match trace::NativeTrace::spawn(
+                        v4,
+                        ctx.probe,
+                        ctx.multipath,
+                        3,
+                        ctx.ifbind,
+                        Duration::from_secs(2),
+                    ) {
+                        Ok(native) => trace::TraceSource::Native(native),
+                        Err(_) => trace::TraceSource::Subprocess(TraceRunner::spawn(
+                            target,
+                            false,
+                            ctx.no_resolve,
+                            ctx.interface.as_deref(),
+                        )?),
+                    }
+                }
                 None => trace::TraceSource::Subprocess(TraceRunner::spawn(
                     target,
                     false,
@@ -1136,6 +1152,7 @@ mod tests {
             hosts: Vec::new(),
             resolved: Vec::new(),
             probe: crate::probe::ProbeKind::Udp,
+            multipath: None,
             rng: AtomicU64::new(seed()),
         };
         let slots = shuffled_slots(5, &ctx, IntervalMode::Random);

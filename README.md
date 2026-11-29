@@ -105,6 +105,14 @@ a row, it pauses for 60 s — the label row shows the reason (`7 pings lost in
 a row; restarting in 60 s`) — then rebuilds its socket and resumes. Failed
 rebuilds wait again, retrying every 60 s until the network is back.
 
+## Multipath discovery
+
+`--multipath paris` or `--multipath dublin` enables multipath discovery in
+the native traceroute (requires root or `cap_net_raw`): at each ttl it sends
+3 probes whose flow identifier varies — Paris varies the UDP source port,
+Dublin the ICMP identifier — so routers that balance per flow expose
+multiple paths; every distinct next hop gets its own row.
+
 ## Keys
 
 | Key | Action |

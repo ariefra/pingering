@@ -17,6 +17,16 @@ pub enum ProbeKind {
     TcpSyn,
 }
 
+/// Multipath discovery method: how the flow identifier varies between probes
+/// sent at the same ttl, exposing per-flow load-balanced paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Multipath {
+    /// Paris: the UDP flow identifier (source port) varies.
+    Paris,
+    /// Dublin: the ICMP identifier varies.
+    Dublin,
+}
+
 /// Source port used for our UDP probes / TCP probes; the destination port
 /// encodes the TTL (`33434 + ttl`) so replies match probes.
 pub const PROBE_SRC_PORT: u16 = 0x5047; // "PG"
@@ -26,29 +36,33 @@ pub const TRACE_PORT_BASE: u16 = 33434;
 pub const PROBE_ICMP_IDENT: u16 = 0x5047;
 
 /// Build one probe packet: IPv4 header (with `ttl`) + the kind's payload.
-/// The IPv4 checksum is left zero — Linux fills it on IP_HDRINCL raw sends.
+/// `src_port` and `ident` carry the flow identifier (Paris varies the UDP
+/// source port, Dublin the ICMP identifier). The IPv4 checksum is left zero
+/// — Linux fills it on IP_HDRINCL raw sends.
 pub fn build_probe(
     kind: ProbeKind,
     src: Ipv4Addr,
     dst: Ipv4Addr,
     ttl: u8,
+    src_port: u16,
+    ident: u16,
     dst_port: u16,
 ) -> Vec<u8> {
     let ip = PacketBuilder::ipv4(src.octets(), dst.octets(), ttl);
     let mut out = Vec::with_capacity(64);
     match kind {
         ProbeKind::Icmp => {
-            ip.icmpv4_echo_request(PROBE_ICMP_IDENT, dst_port)
+            ip.icmpv4_echo_request(ident, dst_port)
                 .write(&mut out, &[])
                 .expect("in-memory write");
         }
         ProbeKind::Udp => {
-            ip.udp(PROBE_SRC_PORT, dst_port)
+            ip.udp(src_port, dst_port)
                 .write(&mut out, &[])
                 .expect("in-memory write");
         }
         ProbeKind::TcpSyn => {
-            ip.tcp(PROBE_SRC_PORT, dst_port, 0, 1024)
+            ip.tcp(src_port, dst_port, 0, 1024)
                 .syn()
                 .write(&mut out, &[])
                 .expect("in-memory write");
@@ -132,7 +146,15 @@ mod tests {
     // plain 20-byte IPv4 header (no options) followed by the transport.
     #[test]
     fn udp_probe_has_ip_udp_headers_and_ttl() {
-        let pkt = build_probe(ProbeKind::Udp, SRC, DST, 7, TRACE_PORT_BASE + 7);
+        let pkt = build_probe(
+            ProbeKind::Udp,
+            SRC,
+            DST,
+            7,
+            PROBE_SRC_PORT,
+            PROBE_ICMP_IDENT,
+            TRACE_PORT_BASE + 7,
+        );
         assert_eq!(pkt[0] >> 4, 4, "IPv4 version");
         assert_eq!(pkt[8], 7, "ttl");
         assert_eq!(pkt[9], 17, "protocol = UDP");
@@ -144,7 +166,15 @@ mod tests {
 
     #[test]
     fn tcp_probe_has_syn_flag() {
-        let pkt = build_probe(ProbeKind::TcpSyn, SRC, DST, 3, TRACE_PORT_BASE + 3);
+        let pkt = build_probe(
+            ProbeKind::TcpSyn,
+            SRC,
+            DST,
+            3,
+            PROBE_SRC_PORT,
+            PROBE_ICMP_IDENT,
+            TRACE_PORT_BASE + 3,
+        );
         assert_eq!(pkt[9], 6, "protocol = TCP");
         // TCP flags byte: ip hdr (20) + tcp src/dst/seq/ack (12) + doff (1).
         let flags = pkt[33];
@@ -156,7 +186,15 @@ mod tests {
 
     #[test]
     fn icmp_probe_is_an_echo_request() {
-        let pkt = build_probe(ProbeKind::Icmp, SRC, DST, 5, 5);
+        let pkt = build_probe(
+            ProbeKind::Icmp,
+            SRC,
+            DST,
+            5,
+            PROBE_SRC_PORT,
+            PROBE_ICMP_IDENT,
+            5,
+        );
         assert_eq!(pkt[9], 1, "protocol = ICMP");
         assert_eq!(pkt[20], 8, "echo request type");
         assert_eq!(
@@ -174,7 +212,15 @@ mod tests {
         // would produce: IP header (source = the hop) + ICMP time-exceeded
         // embedding our original datagram (with the ttl-marked dst port).
         let ttl = 4u8;
-        let probe = build_probe(ProbeKind::Udp, SRC, DST, ttl, TRACE_PORT_BASE + ttl as u16);
+        let probe = build_probe(
+            ProbeKind::Udp,
+            SRC,
+            DST,
+            ttl,
+            PROBE_SRC_PORT,
+            PROBE_ICMP_IDENT,
+            TRACE_PORT_BASE + ttl as u16,
+        );
         let hop = Ipv4Addr::new(192, 168, 1, 1);
         let mut reply = Vec::with_capacity(probe.len() + 8);
         etherparse::PacketBuilder::ipv4(hop.octets(), SRC.octets(), 64)

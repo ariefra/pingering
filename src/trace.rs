@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
-use crate::probe::{ProbeKind, TRACE_PORT_BASE};
+use crate::probe::{PROBE_ICMP_IDENT, PROBE_SRC_PORT, ProbeKind, TRACE_PORT_BASE};
 
 /// Wait before a failed trace is repeated.
 const RETRY_DELAY: Duration = Duration::from_secs(60);
@@ -341,9 +341,14 @@ impl NativeTrace {
     /// Spawn the traceroute thread for `dst` (IPv4). The thread walks ttl
     /// 1..=30, sending one probe per ttl and matching ICMP replies; emits the
     /// same event stream as the subprocess runner and `Done` at the end.
+    /// With `multipath` set, `attempts` probes with varying flow identifiers
+    /// are sent per ttl and every distinct next hop is emitted as its own
+    /// row (Paris varies the UDP source port, Dublin the ICMP identifier).
     pub fn spawn(
         dst: Ipv4Addr,
         kind: ProbeKind,
+        multipath: Option<crate::probe::Multipath>,
+        attempts: u32,
         ifbind: Option<crate::ping::IfBind>,
         timeout: Duration,
     ) -> std::io::Result<NativeTrace> {
@@ -352,7 +357,21 @@ impl NativeTrace {
         let (tx, rx) = channel();
         thread::Builder::new()
             .name("trace-native".into())
-            .spawn(move || run_native(dst, kind, send_sock, recv_sock, src, timeout, tx))?;
+            .spawn(move || {
+                run_native(
+                    NativePlan {
+                        dst,
+                        kind,
+                        multipath,
+                        attempts,
+                        src,
+                        timeout,
+                    },
+                    send_sock,
+                    recv_sock,
+                    tx,
+                )
+            })?;
         Ok(NativeTrace { events: rx })
     }
 }
@@ -438,23 +457,99 @@ impl TraceSource {
     }
 }
 
-fn run_native(
+/// The probe plan the native engine executes.
+struct NativePlan {
     dst: Ipv4Addr,
     kind: ProbeKind,
-    send_sock: Socket,
-    recv_sock: Socket,
+    multipath: Option<crate::probe::Multipath>,
+    attempts: u32,
     src: Ipv4Addr,
     timeout: Duration,
-    tx: Sender<TraceEvent>,
-) {
+}
+
+fn run_native(plan: NativePlan, send_sock: Socket, recv_sock: Socket, tx: Sender<TraceEvent>) {
+    let NativePlan {
+        dst,
+        kind,
+        multipath,
+        attempts,
+        src,
+        timeout,
+    } = plan;
     let _ = send_sock.set_read_timeout(Some(Duration::from_millis(100)));
     let _ = recv_sock.set_read_timeout(Some(Duration::from_millis(100)));
     let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 512];
-    'ttls: for ttl in 1u8..=30 {
+    for ttl in 1u8..=30 {
         let dst_port = TRACE_PORT_BASE + ttl as u16;
-        let pkt = crate::probe::build_probe(kind, src, dst, ttl, dst_port);
         let t0 = Instant::now();
-        if send_sock.send(&pkt).is_err() {
+        // One probe per flow identifier; each may take a different path, so
+        // every distinct next hop gets its own row (multipath discovery).
+        let mut seen: Vec<Ipv4Addr> = Vec::new();
+        let mut reached = false;
+        for attempt in 0..attempts.max(1) {
+            // Flow identifier: Paris varies the UDP source port, Dublin the
+            // ICMP identifier (per attempt). Without multipath both stay
+            // constant — one probe per ttl.
+            let (src_port, ident) = match multipath {
+                Some(crate::probe::Multipath::Paris) => (
+                    PROBE_SRC_PORT.wrapping_add(attempt as u16 * 77),
+                    PROBE_ICMP_IDENT,
+                ),
+                Some(crate::probe::Multipath::Dublin) => (
+                    PROBE_SRC_PORT,
+                    PROBE_ICMP_IDENT.wrapping_add(attempt as u16 * 31),
+                ),
+                None => (PROBE_SRC_PORT, PROBE_ICMP_IDENT),
+            };
+            let pkt = crate::probe::build_probe(kind, src, dst, ttl, src_port, ident, dst_port);
+            if send_sock.send(&pkt).is_err() {
+                break; // send path is broken: emit the lost row below
+            }
+            // Wait for the matching ICMP reply (bounded by the reply window).
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                match recv_sock.recv(&mut buf) {
+                    Ok(n) => {
+                        // SAFETY: recv initialized the first n bytes of `buf`.
+                        let got: &[u8] =
+                            unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, n) };
+                        if let Some(m) = crate::probe::match_icmp_response(got, kind, src, dst)
+                            && m.ttl == ttl
+                            && !seen.contains(&m.hop)
+                        {
+                            seen.push(m.hop);
+                            if tx
+                                .send(TraceEvent::Hop(Hop {
+                                    idx: ttl as usize,
+                                    addr: m.hop.to_string(),
+                                    name: None,
+                                    latency_ms: Some(t0.elapsed().as_secs_f64() * 1000.0),
+                                    lost: false,
+                                }))
+                                .is_err()
+                            {
+                                return;
+                            }
+                            if m.reached {
+                                reached = true;
+                            }
+                        }
+                        // A reply for another ttl (or another probe): keep waiting.
+                    }
+                    Err(e)
+                        if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut =>
+                    {
+                        break; // this attempt's window expired
+                    }
+                    Err(_) => break,
+                }
+            }
+            if reached {
+                break;
+            }
+        }
+        if seen.is_empty() {
+            // No reply matched any attempt: one lost row for this ttl.
             let _ = tx.send(TraceEvent::Hop(Hop {
                 idx: ttl as usize,
                 addr: String::new(),
@@ -462,70 +557,12 @@ fn run_native(
                 latency_ms: None,
                 lost: true,
             }));
-            continue 'ttls;
         }
-        // Wait for the matching ICMP reply (bounded by the reply window).
-        let mut hop: Option<(Ipv4Addr, f64, bool)> = None;
-        let deadline = t0 + timeout;
-        while Instant::now() < deadline {
-            match recv_sock.recv(&mut buf) {
-                Ok(n) => {
-                    // SAFETY: recv initialized the first n bytes of `buf`.
-                    let got: &[u8] =
-                        unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, n) };
-                    if let Some(m) = crate::probe::match_icmp_response(got, kind, src, dst)
-                        && m.ttl == ttl
-                    {
-                        hop = Some((m.hop, t0.elapsed().as_secs_f64() * 1000.0, m.reached));
-                        break;
-                    }
-                    // A reply for another ttl (or another process): keep waiting.
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
-                    break; // reply window expired -> hop stays lost
-                }
-                Err(_) => break,
-            }
-        }
-        match hop {
-            Some((addr, ms, reached)) => {
-                if tx
-                    .send(TraceEvent::Hop(Hop {
-                        idx: ttl as usize,
-                        addr: addr.to_string(),
-                        name: None,
-                        latency_ms: Some(ms),
-                        lost: false,
-                    }))
-                    .is_err()
-                {
-                    return;
-                }
-                if reached {
-                    break 'ttls;
-                }
-            }
-            None => {
-                if tx
-                    .send(TraceEvent::Hop(Hop {
-                        idx: ttl as usize,
-                        addr: String::new(),
-                        name: None,
-                        latency_ms: None,
-                        lost: true,
-                    }))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        }
-        // Small gap between probes so routers are not hammered.
+        // Small gap so routers are not hammered between ttls.
         thread::sleep(Duration::from_millis(20));
     }
     let _ = tx.send(TraceEvent::Done(0));
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

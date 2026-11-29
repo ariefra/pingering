@@ -35,6 +35,9 @@ USAGE: pingering [--details] [--legend] [--compact] [-n] [-1] [-4|-6]
                    comma-separated colors for the ramp levels, low to high
                    (2-16; overrides --color-style bars and the latency
                    bands)
+  --multipath <method>
+                   multipath discovery for the native traceroute: paris
+                   varies the UDP source port, dublin the ICMP identifier
   --color-style <spec>
                    comma-separated key=value colors for title, bars,
                    details, legend, scale, hop, ip, name, errors, message;
@@ -77,6 +80,8 @@ pub struct Config {
     pub interval_ms: u64,
     pub interval_mode: IntervalMode,
     pub probe: crate::probe::ProbeKind,
+    /// `--multipath`: multipath discovery method for the native traceroute.
+    pub multipath: Option<crate::probe::Multipath>,
     pub interface: Option<String>,
     pub bar_style: Option<String>,
     pub bar_colors: Option<String>,
@@ -95,6 +100,7 @@ impl Default for Config {
             interval_ms: DEFAULT_INTERVAL_MS,
             interval_mode: DEFAULT_INTERVAL_MODE,
             probe: crate::probe::ProbeKind::Udp,
+            multipath: None,
             interface: None,
             bar_style: Some(DEFAULT_BAR_STYLE.to_string()),
             bar_colors: None,
@@ -147,6 +153,8 @@ pub struct Cli {
     pub color_style: Option<String>,
     /// `--probe`: the native traceroute's probe packet kind.
     pub probe: crate::probe::ProbeKind,
+    /// `--multipath`: multipath discovery method for the native traceroute.
+    pub multipath: Option<crate::probe::Multipath>,
     pub family: Family,
     pub mode: CliMode,
 }
@@ -193,6 +201,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
     let mut bar_colors: Option<String> = None;
     let mut color_style: Option<String> = None;
     let mut probe: Option<crate::probe::ProbeKind> = None;
+    let mut multipath: Option<crate::probe::Multipath> = None;
     let mut trace: Option<String> = None;
     let mut hosts: Vec<String> = Vec::new();
     let mut flags_done = false;
@@ -273,6 +282,24 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
                     ));
                 }
                 bar_colors = Some(value.clone());
+            }
+            "--multipath" => {
+                if multipath.is_some() {
+                    return Parsed::Error("duplicate --multipath".into());
+                }
+                let Some(value) = args.get(i) else {
+                    return Parsed::Error("--multipath requires a value".into());
+                };
+                i += 1;
+                match value.as_str() {
+                    "paris" => multipath = Some(crate::probe::Multipath::Paris),
+                    "dublin" => multipath = Some(crate::probe::Multipath::Dublin),
+                    _ => {
+                        return Parsed::Error(format!(
+                            "invalid --multipath method '{value}' (paris or dublin)"
+                        ));
+                    }
+                }
             }
             "--color-style" => {
                 if color_style.is_some() {
@@ -425,6 +452,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
     let bar_style = bar_style.or_else(|| cfg.bar_style.clone());
     let bar_colors = bar_colors.or_else(|| cfg.bar_colors.clone());
     let color_style = color_style.or_else(|| cfg.color_style.clone());
+    let multipath = multipath.or(cfg.multipath);
     let details = details_set || cfg.details;
     let legend = legend || cfg.legend;
     let compact = compact || cfg.compact;
@@ -440,6 +468,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
             interval_ms,
             interval_mode,
             probe,
+            multipath,
             interface,
             bar_style,
             bar_colors,
@@ -459,6 +488,7 @@ pub fn parse_with_config(args: &[String], cfg: &Config) -> Parsed {
             interval_ms,
             interval_mode,
             probe,
+            multipath,
             interface,
             bar_style,
             bar_colors,
@@ -500,6 +530,8 @@ mod tests {
                 single,
                 interval_ms,
                 interval_mode,
+                probe: _,
+                multipath: _,
                 interface: _,
                 bar_style: _,
                 bar_colors: _,
@@ -784,6 +816,8 @@ mod tests {
                 single: _,
                 interval_ms: _,
                 interval_mode: _,
+                probe: _,
+                multipath: _,
                 interface: _,
                 bar_style: _,
                 bar_colors: _,
@@ -815,6 +849,8 @@ mod tests {
                 single: _,
                 interval_ms: _,
                 interval_mode: _,
+                probe: _,
+                multipath: _,
                 interface: _,
                 bar_style: _,
                 bar_colors: _,
